@@ -36,3 +36,11 @@
 - Source: 71acc0face77af88f7fa59715a91d6b27a581267. Index: 219c5703dd1d51b0363e5fb0967cc00c77bf41cd. Concurrent index changes preserved by refetching after conflicts.
 - ZIP SHA256: 83798293A8BB53A9B1C2FF944B3C26F222B738EDF11EA078549BC6D4E7EF4204. Anonymous repository, ZIP and pinned index returned HTTP 200; ZIP hash/version verified.
 - Plugin Release build: zero warnings/errors. 6,249 checks passed; test harness emitted MSB3246 from its SDK wildcard reference. Live game remains unverified.
+
+## 2026-12-12 — PvP Ledger 1.0.0.3
+
+- [Release](https://github.com/Roxyz0501/PvPLedger/releases/tag/v1.0.0.3) and [ZIP](https://github.com/Roxyz0501/PvPLedger/releases/download/v1.0.0.3/PvPLedger-1.0.0.3.zip). Source and tag `174345ab6c96d2642c057c2e5d0f4826af837a3f`. Shared index commit `f274746302288250a2fa51210c4e28abfeb9e121` changed only PvPLedger. All 18 other entries were preserved.
+- ZIP 75,552 bytes, SHA-256 `7793da8936c07b8463417bd83798d0ff83feb746b32d325a53de12f6e022b6b7`. Anonymous repository, PNG, release, ZIP and pinned index returned HTTP 200. Public ZIP was byte-identical to the inspected seven-file package. Manifest and release version 1.0.0.3, Dalamud API 15.
+- Compared with 1.0.0.2 in the same offline harness, idle Update plus closed Draw fell from 94.7 to 57.8 ns. Managed allocations per 24 Battle High updates including a new estimator went from 40,752 to 48 bytes. A stable three-row overlay went from 56 to 0 bytes per frame. Four rendered cases matched byte for byte. Eight new matches after a 250-match cold load required 0 instead of 200 additional summary reads. Both versions wrote 16 files and 6,976 logical bytes. Conditions and limitations are in VALIDATION.md.
+- Full Release build had no warnings or errors. 9,017 checks passed. Templates, three copied shared sources, shared call sites, settings persistence, native readers and webhook protocol were unchanged. No production migration or installed DLL replacement. No live match, in-game FPS or real Discord test.
+- The ordinary raw main index initially returned a cached 1.0.0.2. At 11:55 JST it returned HTTP 200 with 1.0.0.3 and the verified install, update and testing URLs.
