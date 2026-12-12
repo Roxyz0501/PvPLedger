@@ -33,25 +33,39 @@ public sealed class BattleHighEstimate
         highest = gauge;
         // At 100 subsequent K/A become invisible. Even a zero lower bound is only an estimate.
         Unbounded = incomplete || gauge == 100;
-        var gain = gauge - baseline.Value;
-        var kills = Math.Min(observedKills, 25);
-        var possibleKills = new bool[101]; possibleKills[0] = true;
-        for (var k = 0; k < kills; k++)
-        {
-            var next = new bool[101];
-            for (var p = 0; p <= 100; p++) if (possibleKills[p]) foreach (var n in KillGains) if (p + n <= 100) next[p + n] = true;
-            possibleKills = next;
-        }
-        var min = Enumerable.Repeat(999, 101).ToArray(); var max = Enumerable.Repeat(-1, 101).ToArray(); min[0] = max[0] = 0;
-        for (var p = 1; p <= 100; p++) foreach (var n in AssistGains)
-            if (p >= n && max[p - n] >= 0) { min[p] = Math.Min(min[p], min[p - n] + 1); max[p] = Math.Max(max[p], max[p - n] + 1); }
-        int low = 999, high = -1;
-        for (var p = 0; p <= gain; p++) if (possibleKills[p] && max[gain - p] >= 0)
-        { low = Math.Min(low, min[gain - p]); high = Math.Max(high, max[gain - p]); }
-        if (Unbounded) { Minimum = 0; Maximum = null; }
-        else if (high >= 0) { Minimum = low; Maximum = high; }
-        else { Minimum = Maximum = null; } // delayed/missing kill notification: wait, do not guess.
+        if (Unbounded) { Minimum = 0; Maximum = null; return; }
+        var range = Ranges[Math.Min(observedKills, 25), gauge - baseline.Value];
+        if (range.Max < 0) { Minimum = Maximum = null; return; }
+        Minimum = range.Min; Maximum = range.Max;
     }
+
+    // Each KO adds at least four points. Row zero is the assist-only case.
+    // For k > 0, remove one possible KO and merge the ranges in row k - 1.
+    private static readonly (sbyte Min, sbyte Max)[,] Ranges = BuildRanges();
+    private static (sbyte, sbyte)[,] BuildRanges()
+    {
+        var table = new (sbyte Min, sbyte Max)[26, 101];
+        for (int k = 0; k <= 25; ++k)
+        {
+            for (int gain = 0; gain <= 100; ++gain)
+            {
+                if (k == 0 && gain == 0) continue;
+                int low = 101, high = -1;
+                foreach (int delta in k == 0 ? AssistGains : KillGains)
+                {
+                    if (delta > gain) continue;
+                    var prev = table[k == 0 ? 0 : k - 1, gain - delta];
+                    if (prev.Max < 0) continue;
+                    int assist = k == 0 ? 1 : 0;
+                    low = Math.Min(low, prev.Min + assist);
+                    high = Math.Max(high, prev.Max + assist);
+                }
+                table[k, gain] = ((sbyte)low, (sbyte)high);
+            }
+        }
+        return table;
+    }
+
     public void Invalidate() { Minimum = Maximum = null; Unbounded = true; }
 }
 
@@ -74,6 +88,8 @@ public sealed class MatchSession
     public FinalResult? Result { get; private set; }
     public BattleHighEstimate Estimate { get; } = new();
     public List<CombatEvent> Events { get; } = [];
+    private Overlay.Labels? labels;
+    internal Overlay.Labels OverlayLabels => labels ??= new();
     private readonly Queue<(EventKind Kind, string Other, DateTimeOffset At)> recent = new();
 
     public MatchSession(DateTimeOffset at, Mode mode, string arena, string player, string owner, ulong contentId, uint territory, bool partial)

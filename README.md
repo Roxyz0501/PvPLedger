@@ -2,7 +2,7 @@
 
 A small, quiet personal PvP overlay for FFXIV / Dalamud API 15, by **Roxyz0501**.
 
-**Public preview, 1.0.0.2.** Offline tests and native signature checks are available; actual match recording, Battle High memory reads, in-game overlays, and live Discord delivery have not yet been verified in a running match. Native result/Battle High integration is restricted to game build `2026.10.06.0000.0000`; other builds retain observed kill/death logging and disable native readers.
+**Public preview, 1.0.0.3.** Offline tests and native signature checks are available; actual match recording, Battle High memory reads, in-game overlays, and live Discord delivery have not yet been verified in a running match. Native result/Battle High integration is restricted to game build `2026.10.06.0000.0000`; other builds retain observed kill/death logging and disable native readers.
 
 ## できること
 
@@ -43,8 +43,8 @@ History stays in the Dalamud plugin configuration directory, separated by a hash
 
 - No database, server, background web polling, or full player-table scans.
 - Match data remains in memory during the match. At the end, one atomic detail file and one atomic summary file are written by a serial background worker.
-- Frontline-only Battle High reads: one byte, at most 4 Hz during an active match. Inference only recalculates when the gauge or observed KO count changes.
-- History: 25 summaries per page, four cached pages, five-minute cache lifetime checked on requests; save/character changes invalidate the cache. Selected details read only one file and stay in memory. No disk I/O during drawing.
+- Frontline-only Battle High reads: one byte, at most 4 Hz during an active match. The estimator looks up a precomputed range only when the gauge or observed KO count changes. The live overlay reuses the current range and up to five formatted event rows.
+- History: 25 summaries per page, four cached pages, five-minute cache lifetime checked on requests. A new match can reuse unchanged rows on the first page after a metadata check. Other pages are invalidated on save. Switching characters invalidates the cache. Selected details read only one file and stay in memory. No disk I/O during drawing.
 - Per character: at most 1,000 matches, 365 days, or 128 MiB. The oldest data is pruned on a successful match save. Read sizes are capped at 4 KiB per summary and 1 MiB per match. CSV exports are user-controlled and are not automatically pruned.
 - Settings apply immediately and save only changed content on a 60-second schedule, with logout/unload flush. `configuration-v1.json` uses atomic replacement and three valid previous generations; corrupt primaries are preserved separately and a valid backup is restored. Existing host settings are read only as the initial fallback. Up to about 60 seconds of unsaved edits can be lost in a crash.
 - New matches use UTC start-date directories (`matches-v1/<character hash>/yyyy-MM-dd/`), including matches crossing midnight. Legacy flat files remain readable in place. A committed body missing its summary is repaired on startup without rewriting other matches. Exceptional pending files are replayed idempotently.

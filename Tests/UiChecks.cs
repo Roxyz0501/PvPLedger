@@ -8,7 +8,7 @@ using PvPLedger;
 
 internal static unsafe class UiChecks
 {
-    static T Stub<T>() where T : class => DispatchProxy.Create<T, UiStub>();
+    internal static T Stub<T>() where T : class => DispatchProxy.Create<T, UiStub>();
     public static void Run(string output)
     {
         Directory.CreateDirectory(output); UiStub.Directory = Path.Combine(output, "config");
@@ -69,15 +69,26 @@ internal static unsafe class UiChecks
                 }
             }
             Program.Check(UiStub.Saves == saves, "Tabs: zero config writes");
+            var update = type.GetMethod("Update", BindingFlags.NonPublic | BindingFlags.Instance)!.CreateDelegate<Action<IFramework>>(plugin);
+            var completions = (System.Collections.Concurrent.ConcurrentQueue<Action>)type.GetField("completions", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(plugin)!;
+            bool callback = false;
+            Set("open", false);
+            update(null!);
+            completions.Enqueue(() => callback = true);
+            update(null!);
+            Program.Check(callback, "Idle throttle does not stall asynchronous completions");
             // Replay end -> duplicate end -> official result -> duplicate result using the real lifecycle.
             var match = new MatchSession(now.AddMinutes(-5), Mode.Frontline, "Test Arena", "Example Player", owner,123,376,false);
             Set("current", match); Set("open", false);
             var onEnd = type.GetMethod("OnEnd", BindingFlags.NonPublic | BindingFlags.Instance)!;
             onEnd.Invoke(plugin, [null]); onEnd.Invoke(plugin, [null]);
             Program.Check(match.Ended != null, "Real duty end transition");
-            var onResult = type.GetMethod("OnResult", BindingFlags.NonPublic | BindingFlags.Instance)!;
-            onResult.Invoke(plugin, [match.Id, new FinalResult(Mode.Frontline,300,7,2,16,MatchOutcome.First)]);
-            onResult.Invoke(plugin, [match.Id, new FinalResult(Mode.Frontline,300,7,2,16,MatchOutcome.First)]);
+            var results = (System.Collections.Concurrent.ConcurrentQueue<(Guid, FinalResult)>)type.GetField("resultQueue", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(plugin)!;
+            var official = new FinalResult(Mode.Frontline, 300, 7, 2, 16, MatchOutcome.First);
+            results.Enqueue((Guid.NewGuid(), official with { Kills = 99 }));
+            results.Enqueue((match.Id, official)); results.Enqueue((match.Id, official));
+            update(null!);
+            Program.Check(match.Result == official && results.IsEmpty, "Drain queued official result once and ignore stale match id");
             Program.Check(type.GetField("current",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(plugin) == null, "Finalized session cleared");
             Set("preview", false);
             configStore = (ConfigurationStore)type.GetField("configurationStore", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(plugin)!;

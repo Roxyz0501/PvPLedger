@@ -1,3 +1,4 @@
+using System.IO.Enumeration;
 using System.Text;
 using System.Text.Json;
 using System.Security.Cryptography;
@@ -12,8 +13,9 @@ public sealed class HistoryStore(string root)
     private readonly object gate = new();
     private readonly Dictionary<(string Owner, int Page), MatchSummary[]> pages = [];
     private readonly Queue<(string Owner, int Page)> pageOrder = [];
-    private string inventoryOwner = "";
-    private string[] inventory = [];
+    private string? inventoryOwner;
+    private readonly record struct SummaryFile(string Path, long Length, long Modified);
+    private SummaryFile[] inventory = [];
     private DateTimeOffset cachedAt;
     public int Revision { get; private set; }
     public int Reads { get; private set; }
@@ -34,8 +36,32 @@ public sealed class HistoryStore(string root)
         if (File.Exists(legacy + ".summary.json") || File.Exists(legacy + ".match.json") || File.Exists(legacy + ".delivery")) return legacy;
         return Path.Combine(dir, summary.Started.UtcDateTime.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), Stem(summary));
     }
-    private static IEnumerable<string> Summaries(string dir) => Directory.EnumerateFiles(dir, "*.summary.json", SearchOption.AllDirectories)
-        .OrderByDescending(Path.GetFileName, StringComparer.Ordinal);
+    // Windows directory enumeration already returns sizes and timestamps. Avoid
+    // reopening every match and summary for metadata on each retention pass.
+    private static IEnumerable<SummaryFile> Scan(string dir, Dictionary<string, long>? bodies = null,
+        List<string>? pending = null)
+    {
+        var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false,
+            AttributesToSkip = FileAttributes.ReparsePoint };
+        var files = new FileSystemEnumerable<SummaryFile>(dir,
+            (ref FileSystemEntry entry) => new(entry.ToFullPath(), entry.Length, entry.LastWriteTimeUtc.UtcTicks), options)
+        {
+            ShouldIncludePredicate = (ref FileSystemEntry entry) =>
+            {
+                if (entry.IsDirectory) return false;
+                if (entry.FileName.EndsWith(".summary.json", StringComparison.OrdinalIgnoreCase)) return true;
+                if (bodies != null && entry.FileName.EndsWith(".match.json", StringComparison.OrdinalIgnoreCase))
+                    bodies[Path.Join(entry.Directory, entry.FileName[..^11])] = entry.Length;
+                else if (pending != null && entry.FileName.EndsWith(".pending.json", StringComparison.Ordinal))
+                    pending.Add(entry.ToFullPath());
+                return false;
+            }
+        };
+        return files;
+    }
+    private static IEnumerable<SummaryFile> Summaries(string dir, Dictionary<string, long>? bodies = null) =>
+        Scan(dir, bodies).OrderByDescending(f => Path.GetFileName(f.Path), StringComparer.Ordinal);
+
     private void Atomic(string path, byte[] bytes)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -71,27 +97,39 @@ public sealed class HistoryStore(string root)
             {
                 var owner = Path.GetFileName(ownerDir);
                 if (owner.Length != 24 || owner.Any(c => !Uri.IsHexDigit(c))) continue;
-                var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint };
-                foreach (var file in Directory.EnumerateFiles(ownerDir, "*.json", options))
+                // Pair the files in memory, regardless of enumeration order. Only
+                // incomplete pairs and explicit journals need further disk access.
+                var bodies = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+                var pending = new List<string>();
+                var summaries = Scan(ownerDir, bodies, pending).ToArray();
+                var stems = bodies.GetAlternateLookup<ReadOnlySpan<char>>();
+                foreach (var summary in summaries) stems.Remove(summary.Path.AsSpan()[..^13]);
+                foreach (var stem in bodies.Keys)
                 {
-                    bool pending = file.EndsWith(".pending.json", StringComparison.Ordinal);
-                    if (!pending && !file.EndsWith(".match.json", StringComparison.Ordinal)) continue;
-                    var stem = file[..^(pending ? 13 : 11)];
-                    if (!pending && File.Exists(stem + ".summary.json")) continue;
-                    MatchRecord record;
-                    try
-                    {
-                        record = Read<MatchRecord>(file, MaxRecordBytes);
-                        if (record.Schema != 1 || record.Events.Length > MatchSession.MaxEvents || Path.GetFileName(stem) != Stem(record.Summary)) continue;
-                    }
-                    catch (Exception ex) when (ex is JsonException or InvalidDataException) { continue; }
-                    if (pending) { Save(owner, record); File.Delete(file); }
-                    else Atomic(stem + ".summary.json", JsonSerializer.SerializeToUtf8Bytes(record.Summary));
+                    if (!File.Exists(stem + ".summary.json") && Recoverable(stem + ".match.json", stem) is { } record)
+                        Atomic(stem + ".summary.json", JsonSerializer.SerializeToUtf8Bytes(record.Summary));
+                }
+                foreach (var file in pending)
+                {
+                    if (Recoverable(file, file[..^13]) is not { } record) continue;
+                    Save(owner, record);
+                    File.Delete(file);
                 }
             }
-            inventoryOwner = ""; pages.Clear(); pageOrder.Clear(); Revision++;
+            inventoryOwner = null; pages.Clear(); pageOrder.Clear(); Revision++;
         }
     }
+    private MatchRecord? Recoverable(string file, string stem)
+    {
+        try
+        {
+            var record = Read<MatchRecord>(file, MaxRecordBytes);
+            return record is { Schema: 1, Summary: not null, Events.Length: <= MatchSession.MaxEvents } &&
+                Path.GetFileName(stem) == Stem(record.Summary) ? record : null;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException) { return null; }
+    }
+
     public void Save(string owner, MatchRecord record)
     {
         lock (gate)
@@ -102,41 +140,88 @@ public sealed class HistoryStore(string root)
             if (bytes.Length > MaxRecordBytes) throw new InvalidDataException("Match exceeds history limit");
             Atomic(stem + ".match.json", bytes);
             Atomic(stem + ".summary.json", JsonSerializer.SerializeToUtf8Bytes(record.Summary));
-            Prune(dir);
-            inventoryOwner = ""; pages.Clear(); pageOrder.Clear(); Revision++;
+            Revision++;
+            try
+            {
+                var retained = Prune(dir);
+                UpdateInventory(owner, retained, stem + ".summary.json", record.Summary);
+            }
+            catch
+            {
+                // The summary has committed even if metadata enumeration fails.
+                inventoryOwner = null; pages.Clear(); pageOrder.Clear();
+                throw;
+            }
         }
     }
-    private void Prune(string dir)
+
+    private SummaryFile[] Prune(string dir)
     {
-        var files = Summaries(dir).ToArray();
-        long bytes = 0; var cutoff = DateTimeOffset.UtcNow.AddDays(-365).ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture);
-        for (int i = 0; i < files.Length; i++)
+        var bodies = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var files = Summaries(dir, bodies).ToArray();
+        long bytes = 0;
+        var cutoff = DateTimeOffset.UtcNow.AddDays(-365).ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture);
+        int kept = 0;
+        var lengths = bodies.GetAlternateLookup<ReadOnlySpan<char>>();
+        foreach (var file in files)
         {
-            var stem = files[i][..^13];
-            var body = stem + ".match.json";
-            bytes += new FileInfo(files[i]).Length + (File.Exists(body) ? new FileInfo(body).Length : 0);
-            if (i < MaxMatches && bytes <= MaxBytes && string.CompareOrdinal(Path.GetFileName(files[i])[..8], cutoff) >= 0) continue;
-            File.Delete(files[i]); File.Delete(body); File.Delete(stem + ".delivery");
+            var name = Path.GetFileName(file.Path.AsSpan());
+            if (name.Length < 8 + 13) continue;
+            lengths.TryGetValue(file.Path.AsSpan()[..^13], out long bodyBytes);
+            bytes += file.Length + bodyBytes;
+            if (kept < MaxMatches && bytes <= MaxBytes && name[..8].SequenceCompareTo(cutoff) >= 0)
+            {
+                files[kept++] = file;
+                continue;
+            }
+            var stem = file.Path[..^13];
+            File.Delete(file.Path); File.Delete(stem + ".match.json"); File.Delete(stem + ".delivery");
         }
+        return kept == files.Length ? files : files[..kept];
+    }
+
+    private void UpdateInventory(string owner, SummaryFile[] retained, string path, MatchSummary saved)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var key = (owner, 0);
+        int carry = Math.Min(PageSize, retained.Length) - 1;
+        MatchSummary[]? updated = null;
+        // Carry over a complete, unexpired first page only for a normal prepend.
+        // Late inserts, missing/corrupt rows and external changes use the disk path.
+        if (inventoryOwner == owner && now >= cachedAt && now - cachedAt < TimeSpan.FromMinutes(5) &&
+            carry >= 0 && retained[0].Path == path && pages.TryGetValue(key, out var first) &&
+            first.Length == Math.Min(PageSize, inventory.Length) && first.Length >= carry &&
+            retained.AsSpan(1, carry).SequenceEqual(inventory.AsSpan(0, carry)))
+        {
+            updated = new MatchSummary[carry + 1];
+            updated[0] = saved;
+            Array.Copy(first, 0, updated, 1, carry);
+        }
+
+        inventory = retained; inventoryOwner = owner;
+        pages.Clear(); pageOrder.Clear();
+        if (updated == null) cachedAt = now;
+        else { pages.Add(key, updated); pageOrder.Enqueue(key); } // Keep the original expiry.
     }
     public (MatchSummary[] Rows, int Count, int Revision) Page(string owner, int page)
     {
         lock (gate)
         {
-            var dir = OwnerPath(owner);
-            if (inventoryOwner != owner || DateTimeOffset.UtcNow - cachedAt > TimeSpan.FromMinutes(5))
+            var now = DateTimeOffset.UtcNow;
+            if (inventoryOwner != owner || now < cachedAt || now - cachedAt >= TimeSpan.FromMinutes(5))
             {
+                var dir = OwnerPath(owner);
                 inventory = Directory.Exists(dir) ? Summaries(dir).Take(MaxMatches).ToArray() : [];
-                inventoryOwner = owner; cachedAt = DateTimeOffset.UtcNow; pages.Clear(); pageOrder.Clear();
+                inventoryOwner = owner; cachedAt = now; pages.Clear(); pageOrder.Clear();
             }
             page = Math.Max(0, page); var key = (owner, page);
             if (!pages.TryGetValue(key, out var rows))
             {
                 var items = new List<MatchSummary>();
-                foreach (var path in inventory.Skip(page * PageSize).Take(PageSize))
+                foreach (var file in inventory.Skip(page * PageSize).Take(PageSize))
                 {
                     // A corrupt entry cannot prevent access to other matches.
-                    try { items.Add(Read<MatchSummary>(path, 4096)); }
+                    try { items.Add(Read<MatchSummary>(file.Path, 4096)); }
                     catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException) { }
                 }
                 rows = items.ToArray();

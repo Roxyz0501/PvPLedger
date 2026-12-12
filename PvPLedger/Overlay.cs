@@ -7,6 +7,37 @@ public static class Overlay
     private static readonly Vector4 Mint = new(.4f, .87f, .79f, 1);
     private static readonly Vector4 Rose = new(.93f, .57f, .64f, 1);
     private static readonly Vector4 Muted = new(.59f, .66f, .74f, 1);
+    // Only the active session owns display text. No player names survive in a global cache.
+    internal sealed class Labels
+    {
+        private int min = -1, max = -1;
+        private string range = "";
+        private readonly (CombatEvent? Event, DateTimeOffset Start, string? Language, string Text)[] rows = new (CombatEvent?, DateTimeOffset, string?, string)[5];
+
+        public string Range(int low, int high)
+        {
+            if (min != low || max != high)
+            {
+                min = low; max = high;
+                range = $"~{low}–{high}";
+            }
+            return range;
+        }
+
+        public string Row(int index, CombatEvent item, DateTimeOffset started, string? language)
+        {
+            ref var row = ref rows[index % rows.Length];
+            if (!ReferenceEquals(row.Event, item) || row.Start != started || row.Language != language)
+            {
+                var name = item.Other.Length == 0 ? Loc.Get(language, "Unknown") : item.Other;
+                if (name.Length > 22) name = name[..21] + "…";
+                var time = item.At - started;
+                row = (item, started, language, $"{(item.Kind == EventKind.Kill ? "K" : "D")}  {time:mm\\:ss}  ·  {name}");
+            }
+            return row.Text;
+        }
+    }
+
     public static bool Draw(Configuration c, MatchSession? session, MatchRecord? result, bool preview, DateTimeOffset now)
     {
         if (!c.OverlayEnabled || (!preview && session == null && (result == null || now - result.Summary.Ended > TimeSpan.FromSeconds(15)))) return false;
@@ -36,7 +67,7 @@ public static class Overlay
             var deaths = preview ? 2 : session?.Deaths ?? result?.Summary.Deaths ?? 0;
             var assists = preview ? "~12–16" : result?.Summary.Assists?.ToString() ?? "—";
             if (session != null && c.EstimateAssists && session.Mode == Mode.Frontline && session.Estimate.Minimum is { } low)
-                assists = session.Estimate.Unbounded ? "—" : $"~{low}–{session.Estimate.Maximum}";
+                assists = session.Estimate.Maximum is { } high ? session.OverlayLabels.Range(low, high) : "—";
             if (ImGui.BeginTable("KDA", 3, ImGuiTableFlags.SizingStretchSame))
             {
                 ImGui.TableNextColumn(); ImGui.TextColored(Mint, "K"); ImGui.SameLine(); ImGui.TextUnformatted(kills.ToString());
@@ -61,10 +92,8 @@ public static class Overlay
                     {
                         var item = events[i]; if ((now - item.At).TotalSeconds > c.FeedSeconds) break;
                         if (shown++ == 0) ImGui.Separator();
-                        var time = item.At - session!.Started;
-                        var name = item.Other.Length == 0 ? Loc.Get(c.Language, "Unknown") : item.Other;
-                        if (name.Length > 22) name = name[..21] + "…";
-                        ImGui.TextColored(item.Kind == EventKind.Kill ? Mint : Rose, $"{(item.Kind == EventKind.Kill ? "K" : "D")}  {time:mm\\:ss}  ·  {name}");
+                        ImGui.TextColored(item.Kind == EventKind.Kill ? Mint : Rose,
+                            session!.OverlayLabels.Row(i, item, session.Started, c.Language));
                     }
                 }
             }

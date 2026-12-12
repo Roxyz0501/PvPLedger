@@ -41,6 +41,7 @@ public sealed partial class Plugin : IDalamudPlugin
     private volatile bool allowDiscord, historyPaused;
     private int saveFailures;
     private DateTimeOffset nextTick, endDue;
+    private long nextIdleCheck;
     private uint finishedTerritory;
     private int lastGauge = -1, lastKills = -1;
     private int historyRevision = -1, page, count, historyGeneration;
@@ -173,6 +174,13 @@ public sealed partial class Plugin : IDalamudPlugin
     }
     private void Update(IFramework _)
     {
+        // Stay responsive to results and completed I/O even between idle checks.
+        if (current == null && lastMatch == null && resultQueue.IsEmpty && completions.IsEmpty)
+        {
+            long tick = Environment.TickCount64;
+            if (tick < nextIdleCheck) return;
+            nextIdleCheck = tick + 250;
+        }
         DrainResults();
         while (completions.TryDequeue(out var complete)) if (!disposed) complete();
         var now = DateTimeOffset.UtcNow;

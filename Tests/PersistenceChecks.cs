@@ -74,7 +74,11 @@ internal static class PersistenceChecks
         var legacy = new HistoryStore(historyRoot);
         Program.Check(legacy.Page(owner, 0).Count == 2 && legacy.Detail(owner, record.Summary).Events.Length == 2, "Mixed legacy/date files remain accessible without migration");
         File.Delete(Path.Combine(historyRoot, owner, Path.GetFileName(summaryFile)));
+        var damaged = Path.Combine(historyRoot, owner, "damaged.match.json");
+        File.WriteAllText(damaged, """{"Schema":1,"Summary":null,"Events":null}""");
         var recovering = new HistoryStore(historyRoot); recovering.RecoverInterruptedSaves();
+        Program.Check(File.Exists(damaged), "Malformed orphan retained without blocking another recovery");
+        File.Delete(damaged);
         Program.Check(recovering.Page(owner, 0).Count == 2 && recovering.Writes == 1, "Interrupted body/summary transaction recovers only missing summary");
         recovering.RecoverInterruptedSaves(); Program.Check(recovering.Writes == 1, "Recovery rerun is idempotent");
         var pending = second with { Summary = second.Summary with { Id = Guid.NewGuid() } };

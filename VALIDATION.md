@@ -78,3 +78,24 @@ Additional focused run after hardening malformed-version validation: 25 persiste
 ## 2026-11-23 common information integration
 
 External plugin dependencies: zero (no IPC subscribers or runtime plugin requirements). Both canonical sources copied byte-for-byte. Empty dependency array passes null drawInfo; no InstalledPlugins read or installer action is reachable. Existing tabs retained. Plugin Release build: zero warnings/errors. Live game behavior remains unverified.
+
+## 2026-12-12 — PvP Ledger 1.0.0.3
+
+On Windows x64, .NET SDK 10.0.401, Release, tiered compilation disabled, the same offline runner compared the verified 1.0.0.2 release DLL with the optimized implementation before the version bump. Run `dotnet run --project Tests -c Release -- artifacts/fresh-measurement . --perf` in a fresh output directory with DOTNET_TieredCompilation=0. Medians of seven batches after warmup, measured using Stopwatch and current-thread managed allocation counters. Times include host and disk variability. The comparison used equal-length directory paths, synthetic data and no production profile. The benchmarks do not estimate game FPS or physical SSD writes.
+
+| Operation (iterations per batch) | 1.0.0.2 | 1.0.0.3 |
+| --- | ---: | ---: |
+| Idle Update and closed Draw (500,000) | 94.7 ns, 0 B | 57.8 ns, 0 B |
+| Live three-row overlay, ImGui frame, 1440 × 900 (3,000) | 5.415 µs, 56 B | 4.910 µs, 0 B |
+| 24 gauge observations, 4–96, 0–12 KOs, including a new estimator (1,000) | 32.853 µs, 40,752 B | 0.055 µs, 48 B |
+| Startup recovery scan of 250 complete matches (3) | 1.037 ms, 420,800 B | 0.696 ms, 239,208 B |
+| Unchanged cached page (5,000) | 153.2 ns, 304 B | 60.5 ns, 0 B |
+| Durable match save plus updated page (1) | 94.76 ms, 661,280 B | 87.68 ms, 307,832 B |
+
+The range table uses 26 × 101 pairs of signed bytes, built once. Steady-state times exclude initial table construction. Overlay timings varied between trials, including a trial with a slower new frame. Both versions produced 452 vertices in the three-row case. Byte-identical rendered bitmaps were confirmed for the live three-row, five-row, switched-language and expired-feed/capped-gauge cases against the published DLL. Durable save latency varied widely under concurrent disk load. The reproducible improvements are allocations and fewer payload reads.
+
+The fixture contains 250 matches across ten UTC start dates. Both versions read 25 summaries (7,875 B) on cold open. After eight new matches including warmup, additional first-page reads fell from 200 (63,000 B) to zero. Both wrote 16 files (6,976 logical bytes), retaining both forced flushes per match. Targets are zero payload reads on unchanged first-page prepends, zero I/O on a cached open, and at most 25 reads on a missing or invalidated page. Unchanged opens (500), navigation and twelve concurrent requests for the same second page produced zero writes, with 25 summary reads total for the second page. Detail required one read. Recovery of complete histories had zero payload reads or writes in both versions. Metadata enumeration is separate. There is no network activity for these operations.
+
+First-page reuse requires the same character, an unexpired complete page and unchanged path, size, timestamp and order of every retained row. External changes preserving all metadata can remain cached until the original five-minute expiry. Late inserts, repaired rows and changed metadata fall back to page reads. The four-page cap, 1,000 matches, 365 days, 128 MiB retention limits, delivery claims and persistence protocol remain in place. Pending results and completions bypass the 250 ms idle check.
+
+The final full Release rebuild had zero warnings and errors. All 9,017 offline checks passed, including independent enumeration of assist possibilities (gauge 0–100, KO 0–26), duplicate and stale queued results, one durable notification claim under 12 simultaneous attempts, no retry of uncertain delivery, corrupt orphan isolation, capacity pruning, logout and shutdown. The SDK's native SQLite DLL is excluded from managed references in the test runner only. Shared templates, all three embedded standard tab files and their call sites were left untouched. Actual matches, GPU/frame rate, live game callbacks and live Discord delivery remain unverified. Native readers retain their existing game version restriction.

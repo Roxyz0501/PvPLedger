@@ -14,6 +14,7 @@ internal static class Program
     static async Task Main(string[] args)
     {
         var root = Path.GetFullPath(args[0]); Directory.CreateDirectory(root);
+        if (args.Contains("--perf")) { Performance.Run(root, args.Contains("--cpu-only")); return; }
         if (args.Contains("--persistence-only")) { PersistenceChecks.Run(Path.Combine(root, "persistence")); Console.WriteLine($"PASS: {Checks} persistence checks."); return; }
         var now = DateTimeOffset.UtcNow; var owner = HistoryStore.OwnerKey(123);
         var session = new MatchSession(now, Mode.Frontline, "Test arena", "Example Player", owner, 123, 376, false);
@@ -31,6 +32,8 @@ internal static class Program
         for (int i = 0; i < 4200; i++) bounded.Add(now.AddSeconds(i), EventKind.Kill, "Other");
         Check(bounded.Events.Count == 4096 && bounded.Truncated && bounded.Kills == 4200, "Bounded log retains counters");
 
+        OptimizationChecks.Estimates();
+        OptimizationChecks.History(Path.Combine(root, "cache-checks"), record, owner);
         var estimate = new BattleHighEstimate();
         estimate.Observe(4, 0, false); Check(estimate.Minimum == 1 && estimate.Maximum == 2, "Ambiguous +4 gives range");
         estimate.Observe(4, 1, false); Check(estimate.Minimum == 0 && estimate.Maximum == 0, "Delayed kill reconciles +4");
