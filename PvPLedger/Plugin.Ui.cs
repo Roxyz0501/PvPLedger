@@ -9,6 +9,10 @@ public sealed partial class Plugin
 {
     private static readonly PluginDependency[] Dependencies = [];
     private readonly StandardPluginInfo pluginInfo = new(Dependencies);
+    private readonly StandardPluginCommands commandsTab = new(new PluginCommand(CommandName, new InfoText(
+        Loc.Get("en", "CommandHelp"), Loc.Get("ja", "CommandHelp"), Loc.Get("de", "CommandHelp"),
+        Loc.Get("fr", "CommandHelp"), Loc.Get("ko", "CommandHelp"),
+        Loc.Get("zh-Hans", "CommandHelp"), Loc.Get("zh-Hant", "CommandHelp"))));
 
     private void Draw()
     {
@@ -28,7 +32,9 @@ public sealed partial class Plugin
                 DrawHistoryFiles();
                 StandardPluginTabs.DrawStandardTrailingTabs(T("Settings"), "Settings", DrawSettings,
                     T("Language"), DrawLanguage, T("Support"), () => StandardPluginTabs.DrawSupportContent(T("SupportHeading"), T("SupportBody"), T("Recipient"), T("SupportButton")),
-                    StandardPluginInfo.Title(config.Language!), Dependencies.Length == 0 ? null : () => pluginInfo.Draw(pi, config.Language!));
+                    StandardPluginInfo.Title(config.Language!), Dependencies.Length == 0 ? null : () => pluginInfo.Draw(pi, config.Language!),
+                    commandsLabel: StandardPluginCommands.Title(config.Language!),
+                    drawCommands: () => commandsTab.Draw(config.Language!));
                 ImGui.EndTabBar();
             }
         }

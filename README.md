@@ -2,12 +2,13 @@
 
 A small, quiet personal PvP overlay for FFXIV / Dalamud API 15, by **Roxyz0501**.
 
-**Public preview, 1.0.0.3.** Offline tests and native signature checks are available; actual match recording, Battle High memory reads, in-game overlays, and live Discord delivery have not yet been verified in a running match. Native result/Battle High integration is restricted to game build `2026.10.06.0000.0000`; other builds retain observed kill/death logging and disable native readers.
+**Public preview, 1.0.0.4.** Offline tests and native signature checks are available; actual match recording, Battle High memory reads, in-game overlays, and live Discord delivery have not yet been verified in a running match. Native result/Battle High integration is restricted to game build `2026.10.06.0000.0000`; other builds retain observed kill/death logging and disable native readers.
 
 ## できること
 
 - 小さな半透明のK/D/A表示と、自分に関係するキル・デスのログ。初期設定は位置固定・クリック透過。プレビューで移動、倍率・透明度・ログ行数・表示時間を変更できます。
 - PvP開始時にリセット。終了後は試合別に記録し、`/pvpledger` で履歴と個別ログを閲覧できます。
+- 「設定」の右にある「コマンド」で、`/pvpledger` の説明を確認できます。行の右端の記号を押すと、コマンドを実行せずにコピーできます。
 - クリスタルコンフリクト／フロントライン／ライバルウィングズの公式リザルトから、最終K/D/Aと勝敗・順位を取得します。
 - フロントラインでは、高揚の増加量と観測キル数からアシストの**推定範囲**を表示できます。設定でオン／オフ可能です。
 - 履歴の表示ページ（最大25試合）と、選択した試合のイベントログをUTF-8 BOM付きCSVへ出力します。Excel用の式注入対策があります。
@@ -21,7 +22,7 @@ Use the existing shared Roxyz0501 custom repository in Dalamud Settings → Expe
 https://raw.githubusercontent.com/Roxyz0501/DalamudPluginRepo/main/repo.json
 ```
 
-Install **PvP Ledger**, then run `/pvpledger`. Open Settings to enable the overlay preview and position it. Language settings is a separate tab after Settings. The Support tab is the last tab.
+Install **PvP Ledger**, then run `/pvpledger`. Open Settings to enable the overlay preview and position it. The Commands tab next to Settings lists the command in your chosen language. Click the copy icon to copy `/pvpledger` without running it. Language settings and Support follow Commands.
 
 The [release ZIP](https://github.com/Roxyz0501/PvPLedger/releases/latest) is also available for local development installations. No other PvP plugin is required. The plugin does not automate gameplay or send game commands.
 

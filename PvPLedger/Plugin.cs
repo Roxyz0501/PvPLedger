@@ -27,7 +27,9 @@ public sealed partial class Plugin : IDalamudPlugin
     private readonly HistoryStore store;
     private readonly Webhook webhook = new();
     private readonly NativeResults native;
+    private const string CommandName = "/pvpledger";
     private readonly CommandInfo command;
+    private readonly string commandFontText;
     private readonly CancellationTokenSource cancellation = new();
     private readonly Channel<SaveJob> jobs = Channel.CreateBounded<SaveJob>(new BoundedChannelOptions(16) { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait });
     private readonly ConcurrentQueue<System.Action> completions = new();
@@ -62,11 +64,12 @@ public sealed partial class Plugin : IDalamudPlugin
         allowDiscord = config.DiscordEnabled;
         var language = Loc.Resolve(config.Language, client.ClientLanguage, pi.UiLanguage);
         if (config.Language != language) { config.Language = language; ChangeConfig(); }
-        fonts = new(pi.UiBuilder.FontAtlas, []);
+        commandFontText = string.Concat(Loc.Codes.Select(commandsTab.GetFontText));
+        fonts = new(pi.UiBuilder.FontAtlas, [commandFontText]);
         store = new(Path.Combine(pi.GetPluginConfigDirectory(), "matches-v1"));
         native = new(interop, () => current, (id, result) => { if (resultQueue.Count < 16) resultQueue.Enqueue((id, result)); }, log);
         command = new((_, _) => Open()) { HelpMessage = T("CommandHelp") };
-        if (!commands.AddHandler("/pvpledger", command)) { native.Dispose(); fonts.Dispose(); webhook.Dispose(); throw new InvalidOperationException("Command already registered"); }
+        if (!commands.AddHandler(CommandName, command)) { native.Dispose(); fonts.Dispose(); webhook.Dispose(); throw new InvalidOperationException("Command already registered"); }
         worker = Task.Run(Worker);
         pi.UiBuilder.Draw += Draw; pi.UiBuilder.OpenMainUi += Open; pi.UiBuilder.OpenConfigUi += Open;
         framework.Update += Update; chat.LogMessage += OnLog;
@@ -281,7 +284,7 @@ public sealed partial class Plugin : IDalamudPlugin
     }
     private void RefreshFonts(IEnumerable<string> extra)
     {
-        var replacement = new LocalizedFonts(pi.UiBuilder.FontAtlas, extra);
+        var replacement = new LocalizedFonts(pi.UiBuilder.FontAtlas, extra.Append(commandFontText));
         fonts.Dispose(); fonts = replacement;
     }
     public void Dispose()
@@ -296,7 +299,7 @@ public sealed partial class Plugin : IDalamudPlugin
         while (completions.TryDequeue(out var complete)) complete();
         Finish(true);
         SaveConfig();
-        disposed = true; commands.RemoveHandler("/pvpledger"); cancellation.Cancel(); jobs.Writer.TryComplete();
+        disposed = true; commands.RemoveHandler(CommandName); cancellation.Cancel(); jobs.Writer.TryComplete();
         // Disk-only queue drains on unload. Cancelling HTTP prevents the ten-second network timeout.
         worker.GetAwaiter().GetResult();
         Task.WhenAll(background).GetAwaiter().GetResult();

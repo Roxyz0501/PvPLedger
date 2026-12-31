@@ -14,6 +14,7 @@ internal static class Program
     static async Task Main(string[] args)
     {
         var root = Path.GetFullPath(args[0]); Directory.CreateDirectory(root);
+        if (args.Contains("--ui-only")) { UiChecks.Run(Path.Combine(root, "ui")); Console.WriteLine($"PASS: {Checks} UI checks."); return; }
         if (args.Contains("--perf")) { Performance.Run(root, args.Contains("--cpu-only")); return; }
         if (args.Contains("--persistence-only")) { PersistenceChecks.Run(Path.Combine(root, "persistence")); Console.WriteLine($"PASS: {Checks} persistence checks."); return; }
         var now = DateTimeOffset.UtcNow; var owner = HistoryStore.OwnerKey(123);

@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Game.Command;
 using Dalamud.Interface.ManagedFontAtlas;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
@@ -8,12 +9,18 @@ using PvPLedger;
 
 internal static unsafe class UiChecks
 {
+    // Capture ImGui's real clipboard writes without touching the user's clipboard.
+    private static string? captured;
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    private static void Capture(void* _, byte* text) => captured = Marshal.PtrToStringUTF8((nint)text);
+
     internal static T Stub<T>() where T : class => DispatchProxy.Create<T, UiStub>();
     public static void Run(string output)
     {
         Directory.CreateDirectory(output); UiStub.Directory = Path.Combine(output, "config");
         ImGui.CreateContext(); var io = ImGui.GetIO(); io.DisplaySize = new(1440, 900); io.DeltaTime = 1f / 60;
         io.ConfigInputTrickleEventQueue = false;
+        io.SetClipboardTextFn = (delegate* unmanaged[Cdecl]<void*, byte*, void>)&Capture;
         ConfigurationStore? configStore = null;
         HistoryStore? finalStore = null;
         using (var plugin = new Plugin(Stub<IDalamudPluginInterface>(), Stub<ICommandManager>(), Stub<IClientState>(), Stub<IPlayerState>(),
@@ -23,14 +30,17 @@ internal static unsafe class UiChecks
             void Set(string field, object? value) => type.GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(plugin,value);
             object? Call(string method) => type.GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(plugin,null);
             var owner = HistoryStore.OwnerKey(123);
-            Set("owner", owner); Set("open", true); Set("preview", true);
+            Program.Check(UiStub.CommandName == "/pvpledger" && UiStub.Command != null, "Public command registered");
+            UiStub.Command!.Handler(UiStub.CommandName!, "");
+            Program.Check((bool)type.GetField("open", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(plugin)!, "Command opens the main window");
+            Set("owner", owner); Set("preview", true);
             UiStub.Config.X = 1020; UiStub.Config.Y = 200;
             var now = DateTimeOffset.UtcNow;
             var sample = new MatchSummary(Guid.NewGuid(), now.AddMinutes(-5), now, Mode.Frontline, "Test Arena", "Example Player", 7, 2, 16, MatchOutcome.First, true, false, false, 4, 12, false);
             Set("history", new[] {sample, sample with { Id = Guid.NewGuid(), Mode = Mode.CrystallineConflict, Outcome = MatchOutcome.Victory }, sample with { Id = Guid.NewGuid(), Mode = Mode.RivalWings, Outcome = MatchOutcome.Defeat }});
             Set("count", 3);
             io.Fonts.Build();
-            var loc = typeof(Loc); var fontText = Loc.FontText;
+            var fontText = Loc.FontText + (string)type.GetField("commandFontText", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(plugin)!;
             foreach (var f in UiStub.Fonts) foreach (var ch in fontText.Distinct().Where(c => !char.IsControl(c))) Program.Check(f.FindGlyphNoFallback(ch) != null, "Glyph " + ch);
             var textures = new Dictionary<ulong, (nint,int,int)>();
             for (int i = 0; i < io.Fonts.Textures.Size; i++)
@@ -52,8 +62,66 @@ internal static unsafe class UiChecks
             Program.Check(UiStub.Saves == saves, "Unchanged rendering: zero config writes");
             var historyStore = (HistoryStore)type.GetField("store", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(plugin)!;
             Program.Check(historyStore.Reads == 0 && historyStore.Writes == 0, "UI frames: zero history IO");
-            // Tab header lies at y=124 in the production window after the title and subtitle.
-            Click(187, 123); Frame(); Renderer.Render(ImGui.GetDrawData(), textures, Path.Combine(output, "settings-ja.bmp"));
+            void SelectTab(int index)
+            {
+                // Let ImGui update tab widths after a language change.
+                Frame(); Frame();
+                var bar = ImGui.GetCurrentContext().TabBars.Buf[0];
+                var tab = bar.Tabs[index];
+                Click(bar.BarRect.Min.X + tab.Offset + tab.Width / 2 - bar.ScrollingAnim,
+                    (bar.BarRect.Min.Y + bar.BarRect.Max.Y) / 2);
+                Program.Check(ImGui.GetCurrentContext().TabBars.Buf[0].SelectedTabId == tab.ID, "Selected tab " + index);
+            }
+            SelectTab(2);
+            Renderer.Render(ImGui.GetDrawData(), textures, Path.Combine(output, "settings-ja.bmp"));
+            // ImGui stops text logging at the end of the first top-level window.
+            Set("preview", false);
+            UiStub.Config.Language = "zh-Hant";
+            int choice = 0;
+            foreach (var (code, title) in new[] { ("ja", "コマンド"), ("en", "Commands"), ("de", "Befehle"),
+                ("fr", "Commandes"), ("ko", "명령어"), ("zh-Hans", "命令"), ("zh-Hant", "指令") })
+            {
+                SelectTab(4);
+                var tabs = ImGui.GetCurrentContext().TabBars.Buf[0].BarRect;
+                Click(tabs.Min.X + 20, tabs.Max.Y + 12);
+                var popups = ImGui.GetCurrentContext().OpenPopupStack;
+                Program.Check(popups.Size == 1 && popups.Data[0].Window != null, "Language menu open");
+                var menu = popups.Data[0].Window;
+                float row = (menu->Size.Y - 2 * menu->WindowPadding.Y + ImGui.GetStyle().ItemSpacing.Y) / 7;
+                Click(menu->Pos.X + 24, menu->Pos.Y + menu->WindowPadding.Y + row * (choice++ + .5f));
+                Program.Check(UiStub.Config.Language == code && UiStub.Command.HelpMessage == Loc.Get(code, "CommandHelp"),
+                    "Language selection also updates command help " + code);
+                SelectTab(3);
+                io.AddMousePosEvent(0, 0); Frame(); Frame();
+                captured = null;
+                ImGui.NewFrame(); ImGui.LogToClipboard(); Call("Draw"); ImGui.LogFinish(); ImGui.Render();
+                var context = ImGui.GetCurrentContext();
+                var bar = context.TabBars.Buf[0];
+                string[] ids = ["History", "HistoryFiles", "Settings", "PluginCommandReference", "LanguageSettings", "Support"];
+                Program.Check(bar.Tabs.Size == ids.Length, "No empty dependency tab " + code);
+                for (int i = 0; i < ids.Length; i++)
+                {
+                    var name = Marshal.PtrToStringUTF8((nint)(bar.TabsNames.Buf.Data + bar.Tabs[i].NameOffset))!;
+                    Program.Check(name.EndsWith("###" + ids[i], StringComparison.Ordinal), "Tab order " + code + " " + name);
+                    if (i == 3) Program.Check(name == title + "###PluginCommandReference", "Localized command tab " + code);
+                }
+                Program.Check(captured?.Contains(Loc.Get(code, "CommandHelp")) == true && captured.Contains("/pvpledger"),
+                    "Localized command description " + code + " " + captured);
+                Renderer.Render(ImGui.GetDrawData(), textures, Path.Combine(output, "commands-" + code + ".bmp"));
+                int active = 0;
+                for (int i = 0; i < context.Tables.Buf.Size; i++)
+                {
+                    var table = context.Tables.Buf[i];
+                    if (table.LastFrameActive != context.FrameCount) continue;
+                    active++;
+                    Program.Check(table.ColumnsCount == 3 && table.CurrentRow == 1, "One root, no subcommand column " + code);
+                    captured = null;
+                    Click(table.Columns.Data[2].WorkMinX + 6, table.RowPosY1 + 7);
+                    Program.Check(captured == UiStub.CommandName, "Copy exact registered command " + code);
+                }
+                Program.Check(active == 1, "Command table visible " + code);
+            }
+            Program.Check(historyStore.Reads == 0 && historyStore.Writes == 0, "Command tab: zero history IO");
             // Render each tab directly in a real ImGui window to verify all localized content and scope balance.
             foreach (var language in new[] { "ja", "en", "de", "fr", "ko", "zh-Hans", "zh-Hant" })
             {
@@ -120,6 +188,8 @@ public unsafe class UiStub : DispatchProxy
     public static Configuration Config = new() { Language = "ja" };
     public static string Directory = "";
     public static int Saves, Removes;
+    public static string? CommandName;
+    public static CommandInfo? Command;
     public static List<ImFontPtr> Fonts = [];
     public static List<GCHandle> Pins = [];
     public ImFontPtr Font;
@@ -130,7 +200,8 @@ public unsafe class UiStub : DispatchProxy
             case "GetPluginConfig": return Config;
             case "GetPluginConfigDirectory": return Directory;
             case "SavePluginConfig": Saves++; return null;
-            case "AddHandler": return true;
+            case "AddHandler":
+                CommandName = (string)args![0]!; Command = (CommandInfo)args[1]!; return true;
             case "RemoveHandler": Removes++; return true;
             case "get_UiBuilder": case "get_FontAtlas": return Create(method.ReturnType, typeof(UiStub));
             case "get_BuildStep": return FontAtlasBuildStep.PreBuild;
